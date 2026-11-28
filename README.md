@@ -33,11 +33,7 @@ streamlit run app.py
 ```
 Open the link shown (usually http://localhost:8501). Upload your own CSV files, or tick the sample dataset box.
 
-## Deploy free on Streamlit Community Cloud
-1. Create a GitHub repository and upload everything in this folder (keep the `data/` and `.streamlit/` folders).
-2. Go to share.streamlit.io, sign in with GitHub, click **Create app**.
-3. Choose your repository, branch `main`, main file `app.py`, then **Deploy**.
-4. After a few minutes you get a public link to put in your report.
+
 
 ## Input files
 | Upload box | Product name column |
