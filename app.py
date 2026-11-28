@@ -7,6 +7,7 @@ import html
 import importlib
 import io
 import os
+import re
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -106,9 +107,9 @@ def read_csv(file_bytes):
 
 
 @st.cache_data(show_spinner=False)
-def analyze(selected_rows):
+def analyze(selected_rows, patterns=None):
     """Clean, score and tag only the products the user selected."""
-    return A.run_full_analysis(selected_rows)
+    return A.run_full_analysis(selected_rows, patterns)
 
 
 # ================================================================ STEP 1: UPLOAD
@@ -240,8 +241,26 @@ if target is None:
     st.info("Select your product to continue.")
     st.stop()
 
+patterns = None                                   # None = built-in earbud areas
+if not re.search(r"ear|headphone|headset|buds|neckband", str(category), flags=re.IGNORECASE):
+    chosen_rows = data[data[group_by].isin([target] + competitors)]
+    suggested = pd.DataFrame(A.suggest_areas(chosen_rows), columns=["Area", "Words to look for"])
+    suggested.insert(0, "Use", True)
+    st.markdown("**Product areas found in these reviews**")
+    st.caption("Check this list before analysing. Untick irrelevant rows, add your own in the empty bottom row, and put "
+               "words with the same meaning in one row, separated by commas (for example: smell, fragrance). "
+               "Price, delivery and support are always included.")
+    edited_areas = st.data_editor(suggested, hide_index=True, num_rows="dynamic",
+                                  key=f"areas_{category}_{target}_{'|'.join(map(str, competitors))}")
+    wanted = edited_areas[edited_areas["Use"].fillna(True).astype(bool)].dropna(subset=["Area"]).copy()
+    # an area added without any words searches for its own name
+    typed = wanted["Words to look for"].fillna("").astype(str).str.strip()
+    wanted["Words to look for"] = typed.where(typed != "", wanted["Area"].astype(str))
+    patterns = A.build_patterns(list(zip(wanted["Area"], wanted["Words to look for"])))
+
 signature = (group_by, target, tuple(competitors), tuple((r, n, len(c)) for r, n, c in uploads),
              tuple(sorted(data["product_name"].unique())))
+signature += (str(patterns),)
 if st.button("Analyse reviews", type="primary"):
     st.session_state["run"] = signature
 if st.session_state.get("run") != signature:
@@ -251,7 +270,7 @@ if st.session_state.get("run") != signature:
 selected = data[data[group_by].isin([target] + competitors)].reset_index(drop=True)
 try:
     with st.spinner("Analysing the selected reviews..."):
-        result = analyze(selected)
+        result = analyze(selected, patterns)
 except Exception as err:
     st.error(f"Could not analyse these reviews: {err}")
     st.stop()
@@ -273,6 +292,7 @@ competitors = [c for c in competitors if (reviews[group_by] == c).any()]
 
 comparison = A.compare_with_competitors(aspects, reviews, target, competitors, group_by)
 recs = A.generate_recommendations(A.reliable_comparison(comparison), min_mentions, neg_threshold, gap_threshold)
+recs = A.generic_actions(recs)
 loves, hates = A.loves_and_hates(aspects, reviews, target, group_by, min_mentions)
 
 st.divider()

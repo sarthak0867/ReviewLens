@@ -375,15 +375,18 @@ def split_sentences(text):
     return [p.strip() for p in _SPLIT.split(text) if p and len(p.strip()) > 3]
 
 
-def extract_aspects(df):
+def extract_aspects(df, patterns=None):
     """
     For every clause that mentions an aspect, score the clause with VADER.
+    patterns = optional {area: regular expression}; the earbud lists are used when it is None.
     Returns one row per (review, aspect) mention.
     """
+    regexes = _ASPECT_REGEX if patterns is None else {
+        area: re.compile(p, flags=re.IGNORECASE) for area, p in patterns.items()}
     rows = []
     for rec in df[["review_id", "product_name", "brand", "source_type", "review_text"]].itertuples(index=False):
         for sentence in split_sentences(rec.review_text):
-            hits = [a for a, rx in _ASPECT_REGEX.items() if rx.search(sentence)]
+            hits = [a for a, rx in regexes.items() if rx.search(sentence)]
             if not hits:
                 continue
             score = get_sentiment_score(sentence)
@@ -617,15 +620,116 @@ def train_and_evaluate_classifier(df, test_size=0.2, random_state=42):
 
 
 # ---------------------------------------------------------------------------
+# 9b. PRODUCT AREAS FOR ANY CATEGORY
+# ---------------------------------------------------------------------------
+
+# Areas that apply to almost every product
+GENERAL_AREAS = ["Price & value", "Delivery & packaging", "Customer support & warranty"]
+
+# Common words that are not product areas (verbs, describing words, filler)
+_NOT_AREAS = set("""
+able absolutely actually amazing awesome bad badly basic beautiful best better big bit bought box brand buy buying
+came can cant clean cleans clear cleared come comes complete controls cool daily day days decent definitely did
+didnt different does doesnt doing done dont dry dull easy especially excellent expected experience far fast feel
+feels felt fine flaky flat fresh frizzy gave get gets getting give gives giving going good got great happy hardly
+hard has having honestly horrible issue issues item itchy just keep kind know last leaked leaves less like liked
+little long look looking looks lot love loved lovely made make makes making mine month months nice normal nothing
+oily okay ordered overall overpriced particular people perfect pleasant poor pretty problem problems product
+products purchase purchased quality quick quickly quite rating really received recently recommend regular review
+rich rough satisfied say seems shiny silky small smooth soft strong stays super sure thing things think time times
+tried try unpleasant use used uses using want waste wasted way week weeks went work worked working works worst
+worth wow years keeps crashing crashes broke break breaks runs run fits fit drains drain scratches wrong right bright dim accurate confusing comfortable wet hot cold fine faster slower strong weak case reduced increased less much more nothing smooth amount badly broken sealed neat packed
+""".split())
+
+# Words already covered by the general areas
+_GENERAL_WORDS = set("""
+price priced prices value money cost costs cheap expensive budget affordable delivery delivered packaging packed
+packing shipping arrived arrival warranty support customer service refund replacement replace return returned
+""".split())
+
+
+def suggest_areas(reviews, max_areas=10, min_share=0.04):
+    """
+    Suggest product areas from the words customers mention most.
+    Returns a list of (area name, comma-separated words to look for).
+    """
+    from collections import Counter
+    from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
+
+    skip = set(ENGLISH_STOP_WORDS) | _NOT_AREAS | _GENERAL_WORDS
+    for column in ("brand", "category"):
+        if column in reviews.columns:
+            for value in reviews[column].dropna().astype(str).unique():
+                skip.update(re.findall(r"[a-z]+", value.lower()))
+    opinion = set(getattr(_analyzer, "lexicon", {}))        # words VADER treats as opinions
+
+    def usable(word):
+        return len(word) > 2 and word not in skip and not word.endswith("ly")
+
+    words, pairs = Counter(), Counter()
+    texts = reviews["review_text"].dropna().astype(str)
+    for text in texts:
+        found_words, found_pairs = set(), set()
+        for clause in re.split(r"[.!?,;:\n]+", text.lower()):
+            tokens = re.findall(r"[a-z]+", clause)
+            found_words.update(t for t in tokens if usable(t) and t not in opinion)
+            found_pairs.update((a, b) for a, b in zip(tokens, tokens[1:])
+                               if usable(a) and usable(b) and a not in opinion)
+        words.update(found_words)            # count each word once per review
+        pairs.update(found_pairs)
+
+    minimum = max(3, int(len(texts) * min_share))
+    areas, used_in_pairs = [], set()
+    # two-word areas such as "hair fall" or "battery life"
+    for (a, b), count in pairs.most_common():
+        if count >= minimum and count >= 0.6 * min(words[a] or count, words[b] or count):
+            areas.append((f"{a} {b}", count))
+            used_in_pairs.update((a, b))
+    for word, count in words.most_common():
+        if count < minimum:
+            break
+        if word in used_in_pairs:
+            continue
+        if word.endswith("s") and word[:-1] in words:      # merge simple plurals
+            continue
+        areas.append((word, count))
+
+    areas.sort(key=lambda item: -item[1])
+    return [(name.capitalize(), name) for name, _ in areas[:max_areas]]
+
+
+def build_patterns(rows):
+    """Turn (area, 'word, word') rows into search patterns, plus the general areas."""
+    patterns = {area: ASPECT_KEYWORDS[area] for area in GENERAL_AREAS}
+    for area, words in rows:
+        terms = [w.strip().lower() for w in str(words).split(",") if w.strip()]
+        name = str(area).strip()
+        if name and terms:
+            patterns[name] = "|".join(rf"\b{re.escape(t)}(?:s|es)?\b" for t in terms)
+    return patterns
+
+
+def generic_actions(recommendations):
+    """Give areas without a hand-written action a clear action that names the area."""
+    if recommendations is None or recommendations.empty:
+        return recommendations
+    out = recommendations.copy()
+    custom = ~out["aspect"].isin(list(ASPECT_ACTIONS)) & out["priority"].isin(["High", "Medium"])
+    out.loc[custom, "recommendation"] = out.loc[custom, "aspect"].map(
+        lambda a: f"Study the complaints about '{a.lower()}' and improve this in the next product version.")
+    return out
+
+
+# ---------------------------------------------------------------------------
 # 10. ONE-CALL PIPELINE (used by the web app)
 # ---------------------------------------------------------------------------
 
-def run_full_analysis(raw_df):
+def run_full_analysis(raw_df, patterns=None):
     """Standardise -> clean -> sentiment -> aspects. Returns everything the app needs."""
     std = standardize_columns(raw_df)
     clean, log = clean_reviews(std)
     scored = add_sentiment(clean)
-    aspects = extract_aspects(scored)
+    aspects = extract_aspects(scored, patterns)
     return {"reviews": scored, "aspects": aspects, "cleaning_log": log}
 
 
