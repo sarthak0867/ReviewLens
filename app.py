@@ -4,6 +4,7 @@ Run with:  streamlit run app.py
 The company uploads review CSV files; this app runs analysis.py on them and shows the results.
 """
 import html
+import importlib
 import io
 import os
 
@@ -12,6 +13,15 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import analysis as A
+
+_analysis_mtime = os.path.getmtime(A.__file__) if getattr(A, "__file__", None) else None
+if not hasattr(A, "assign_categories") or (
+    _analysis_mtime is not None and getattr(A, "_loaded_mtime", _analysis_mtime) != _analysis_mtime
+):
+    importlib.invalidate_caches()
+    A = importlib.reload(A)
+if _analysis_mtime is not None:
+    A._loaded_mtime = _analysis_mtime
 
 st.set_page_config(page_title="ReviewLens", layout="wide")
 
