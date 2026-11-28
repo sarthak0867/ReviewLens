@@ -37,8 +37,32 @@ st.markdown("""
 .rl-tag {display:inline-block; font-size:0.75rem; border-radius:4px; padding:1px 8px; margin-right:8px;
          background:#EDF0F4; color:#47536A;}
 </style>
-<div class="rl-header"><h1>ReviewLens</h1>
-<p>Product review analysis: what customers love, what they dislike, how you compare, and what to change.</p></div>
+""", unsafe_allow_html=True)
+
+
+st.markdown("""
+<style>
+.rl-hero {display:flex; align-items:center; gap:22px; padding:28px 32px; margin-bottom:26px;
+          background:linear-gradient(120deg,#E8EEF5 0%,#F4F1EA 100%); border:1px solid #DCE2EA;
+          border-radius:18px; box-shadow:0 4px 14px rgba(47,65,87,0.07);}
+.rl-logo {flex:0 0 64px; height:64px; border-radius:16px; background:#4A6785; color:#FFFFFF;
+          display:flex; align-items:center; justify-content:center; font-size:1.35rem; font-weight:700;
+          letter-spacing:1px;}
+.rl-title {font-size:2.1rem; font-weight:700; color:#2F4157; line-height:1.15;}
+.rl-sub {color:#5F6B7A; font-size:1rem; margin-top:4px;}
+.rl-chips {margin-top:12px; display:flex; flex-wrap:wrap; gap:8px;}
+.rl-chips span {background:#FFFFFF; border:1px solid #D5DDE7; color:#47536A; border-radius:20px;
+                padding:3px 13px; font-size:0.8rem;}
+@media (max-width:640px) {.rl-hero {padding:20px;} .rl-logo {display:none;} .rl-title {font-size:1.6rem;}}
+</style>
+<div class="rl-hero">
+<div class="rl-logo">RL</div>
+<div>
+<div class="rl-title">ReviewLens</div>
+<div class="rl-sub">Product review analysis: what customers love, what they dislike, how you compare, and what to change.</div>
+<div class="rl-chips"><span>Customer opinions</span><span>Competitor comparison</span><span>Recommendations</span></div>
+</div>
+</div>
 """, unsafe_allow_html=True)
 
 
@@ -148,6 +172,24 @@ data_roles = pd.Series(roles_of, index=data.index)
 
 # ================================================================ STEP 3: SELECT PRODUCTS
 st.subheader("3. Choose what to analyse")
+data["category"] = A.assign_categories(data)
+product_table = data.groupby("product_name")["category"].first().reset_index()
+with st.expander("Check or correct product categories", expanded=bool((data["category"] == "Not set").any())):
+    st.caption("Double-click a category to change it.")
+    edited = st.data_editor(product_table, hide_index=True, disabled=["product_name"],
+                            column_config={"product_name": "Product", "category": "Category"},
+                            key=f"categories_{hash(tuple(product_table['product_name']))}")
+corrected = dict(zip(edited["product_name"], edited["category"].fillna("").astype(str).str.strip()))
+data["category"] = data["product_name"].map(corrected).replace("", "Not set")
+
+category_options = sorted(data["category"].unique())
+category = st.selectbox("Product category", category_options,
+                        index=0 if len(category_options) == 1 else None, placeholder="Select a category")
+if category is None:
+    st.info("Select a product category to continue.")
+    st.stop()
+in_category = data["category"] == category
+data, data_roles = data[in_category], data_roles[in_category]
 level = st.radio("Compare by", ["Product", "Brand"], horizontal=True)
 group_by = "product_name" if level == "Product" else "brand"
 counts = data[group_by].value_counts()
@@ -169,14 +211,14 @@ own_options = [n for n in counts.index if n in own_names or (n in mixed_names an
 left, right = st.columns(2)
 with left:
     target = st.selectbox(f"Your {level.lower()}", own_options, index=0 if len(own_options) == 1 else None,
-                          format_func=with_count, placeholder="Select one", key=f"target_{group_by}")
+                          format_func=with_count, placeholder="Select one", key=f"target_{group_by}_{category}")
 rival_options = [n for n in counts.index if n != target and n not in own_names]
 with right:
     only_rival = [n for n in rival_options if n in rival_names]
     competitors = st.multiselect(f"Competitor {level.lower()}s", rival_options,
                                  default=only_rival if len(only_rival) == 1 else [],
                                  format_func=with_count, placeholder="Select competitors",
-                                 key=f"rivals_{group_by}")
+                                 key=f"rivals_{group_by}_{category}")
 
 with st.expander("Analysis settings (optional)"):
     s1, s2, s3 = st.columns(3)

@@ -157,6 +157,68 @@ def inspect_upload(df):
     }
 
 
+CATEGORY_KEYWORDS = [
+    ("Smartwatch", r"watch|smart ?band|fitness band"),
+    ("Power bank", r"power ?bank|\bmah\b|\b\d{2}k\b"),
+    ("Earbuds & headphones", r"ear ?(?:bud|phone|pod)|buds|pods|headphone|headset|neckband|airdopes"),
+    ("Speaker", r"speaker|soundbar"),
+    ("Charger & cable", r"charger|cable|adapter"),
+    ("Smartphone", r"smartphone|\bphone\b|\bmobile\b"),
+    ("Laptop", r"laptop|notebook"),
+]
+
+
+def guess_category(product_name):
+    """Guess a category from words in the product name."""
+    for category, pattern in CATEGORY_KEYWORDS:
+        if re.search(pattern, str(product_name), flags=re.IGNORECASE):
+            return category
+    return "Not set"
+
+
+def assign_categories(data):
+    """One category per product: taken from the file if present, otherwise guessed."""
+    def pick(name, group):
+        given = group["category"].dropna().astype(str).str.strip()
+        given = given[given != ""]
+        return given.iloc[0] if len(given) else guess_category(name)
+
+    found = {name: pick(name, group) for name, group in data.groupby("product_name")}
+    return data["product_name"].map(found)
+
+
+def split_multi_product(df):
+    """
+    A row tagged 'Product A; Product B' is counted under A and under B.
+    Parts of the review that name only the OTHER product are left out, and a listed
+    product is skipped when the text names other listed products but not this one.
+    """
+    names_per_row = df["product_name"].astype(str).apply(
+        lambda v: list(dict.fromkeys(p.strip() for p in re.split(r"[;|]", v) if p.strip())))
+    if not (names_per_row.str.len() > 1).any():
+        return df
+
+    rows = []
+    for (_, row), names in zip(df.iterrows(), names_per_row):
+        if len(names) <= 1:
+            rows.append(row)
+            continue
+        text = str(row["review_text"]) if pd.notna(row["review_text"]) else ""
+        named = [n for n in names if n.lower() in text.lower()]
+        clauses = split_sentences(text)
+        for name in names:
+            if named and name not in named:
+                continue
+            kept = [c for c in clauses
+                    if name.lower() in c.lower() or not any(n.lower() in c.lower() for n in names)]
+            new_row = row.copy()
+            new_row["product_name"] = name
+            if named and len(kept) < len(clauses):
+                new_row["review_text"] = " ".join(c.rstrip(" ,.;!?") + "." for c in kept)
+            rows.append(new_row)
+    return pd.DataFrame(rows, columns=df.columns).reset_index(drop=True)
+
+
 def prepare_upload(df, role, product_name=None):
     """
     Standardise one uploaded file.
@@ -187,7 +249,13 @@ def prepare_upload(df, role, product_name=None):
         if column is not None and column != standard:
             df = df.rename(columns={column: standard})
 
+    df = split_multi_product(df.reset_index(drop=True))
+    category_col = next((c for c in df.columns if str(c).strip().lower()
+                         in ("category", "product_category", "product category")), None)
+    category = df[category_col].reset_index(drop=True) if category_col is not None else np.nan
+
     out = standardize_columns(df).reset_index(drop=True)
+    out["category"] = category
     out["product_name"] = out["product_name"].astype(str).str.strip()
     first_word = out["product_name"].str.split().str[0]
     out["brand"] = out["brand"].where(_filled(out["brand"]), first_word).astype(str).str.strip()
